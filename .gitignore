@@ -1,0 +1,29 @@
+# Local agent and workflow files
+/.agents/
+/.codex/
+/.claude/
+/cursor/
+/.cursor/
+/.superpowers/
+/.openspec/
+/AGENTS.local.md
+/CLAUDE.md
+
+# Local credentials and inputs
+/.aws/
+/.env
+/.env.*
+/secrets/
+/portfolios/
+
+# Local Go workspace, build, and editor outputs
+/go.work
+/go.work.sum
+/bin/
+/dist/
+*.test
+*.prof
+coverage.out
+/.idea/
+/.vscode/
+.DS_Store
