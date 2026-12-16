@@ -1,0 +1,4 @@
+schema: spec-driven
+context: |
+  Language: en
+  Write OpenSpec artifacts in English.
