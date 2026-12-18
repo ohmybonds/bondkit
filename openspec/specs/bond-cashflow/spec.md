@@ -7,47 +7,35 @@ Calculate a reproducible calendar of RUB bond portfolio cash flows over a chosen
 ## Requirements
 
 ### Requirement: Standalone calculation from positions
-The library SHALL accept a valuation date, period bounds, positions, and supplied schedules. It SHALL account for RUB payments from all bond types and multiply the per-bond amount by the number of bonds. For a given input, the result MUST be independent of network access, system time, machine time zone, and position order.
+The library SHALL accept a fixed portfolio, catalog and calculation parameters. It SHALL calculate scheduled RUB payments for every held bond type by multiplying per-bond amounts by quantity, without a valuation date or receipt history. The result MUST be independent of network access, system time, machine time zone and input order.
 
 #### Scenario: Mixed portfolio
 - **WHEN** two fixed-rate government bonds pay 1,235 kopecks each and three corporate bonds pay 410 kopecks each in one month
 - **THEN** monthly coupon payments total 3,700 kopecks with line items of 2,470 and 1,230 kopecks
 - **AND** reordering the positions with no network access produces the same ordered result
 
+#### Scenario: Scheduled payments throughout the request
+- **WHEN** a caller supplies a past January schedule with payments on January 10 and January 25
+- **THEN** both dates contribute using the supplied quantities with no history gap or received-versus-expected split
+
 ### Requirement: Calendar boundaries
-The library SHALL include both period bounds, return every intersecting month in chronological order, including empty months, and mark clipped months. The period can include past and future dates. Partial calendar coverage and incomplete data MUST be distinguishable.
+The library SHALL include payments by payment date on both period bounds. It MUST use the shared calendar partition, preserve empty intervals in detailed output and distinguish calendar clipping from incomplete data. Accrual dates MUST NOT move a payment between intervals.
 
 #### Scenario: Arbitrary period with an empty month
-- **WHEN** the valuation date is January 15, 2028, the period is January 15 through March 10, and events occur on January 14 and 15 and March 10 and 11
+- **WHEN** the period is January 15 through March 10, 2028 and events occur on January 14 and 15 and March 10 and 11
 - **THEN** only the January 15 and March 10 events are included
-- **AND** January and March are partial, while February spans 29 days and has zero totals
+- **AND** with monthly detail January and March are partial, while February spans 29 days and has zero totals
 
 #### Scenario: One day at year end
-- **WHEN** both bounds and the valuation date are December 31, 2027
+- **WHEN** both bounds are December 31, 2027
 - **THEN** December contains only December 31 payments and January events are absent
 
 #### Scenario: Twelve months including the current month
-- **WHEN** a period of 12 calendar months including the current month is chosen on January 15, 2027
-- **THEN** its bounds are January 1 and December 31, 2027, and the valuation date stays January 15
-
-### Requirement: History and forecast
-The valuation date SHALL mean the start of that day. Earlier dates MUST use only supplied actual receipts at their credited amounts. The valuation date and later dates SHALL use the provided schedule and current quantities. Missing historical coverage for the past part of the period MUST be reported.
-
-#### Scenario: Mid-month purchase
-- **WHEN** on January 15 the complete history records RUB 5,000 credited on January 10 and the schedule forecasts RUB 100 per bond on January 25 for 25 bonds
-- **THEN** January shows RUB 5,000 received, RUB 2,500 expected, and RUB 7,500 combined even if the schedule includes January 10
-- **AND** raising the current quantity to 26 increases only the forecast by RUB 100
-
-#### Scenario: Missing history
-- **WHEN** the period starts before the valuation date and actual receipts are unavailable
-- **THEN** past scheduled payments are excluded, the known forecast is retained, and affected months and the overall flow are marked incomplete
-
-#### Scenario: Closed position
-- **WHEN** the period is entirely before valuation and complete history contains a redemption for a closed position
-- **THEN** the actual redemption is counted once and the forecast is empty
+- **WHEN** a period of 12 calendar months including the anchor month is chosen on January 15, 2027
+- **THEN** its bounds are January 1 and December 31, 2027 and payments before January 15 are included
 
 ### Requirement: Separate payment types
-The result SHALL report coupons, interim principal repayments, and final redemptions separately. Monthly and period totals MUST sum known payments of all three types. Principal repayments are excluded from coupon income. The remaining principal SHALL be counted once as final redemption.
+The result SHALL report known coupon, interim principal, final redemption and combined totals. Each type and all payments together MUST be available as separate series. Principal MUST stay out of coupon totals. Final principal SHALL be counted once. Detailed payment lines MUST carry date, issue, type, quantity and position amount, ordered by payment date, issue ID and type.
 
 #### Scenario: Coupon and amortization on the same day
 - **WHEN** four bonds pay RUB 34.41 in coupons and RUB 250 of principal per bond on the same day
@@ -58,23 +46,31 @@ The result SHALL report coupons, interim principal repayments, and final redempt
 - **WHEN** one bond pays the remaining RUB 250 and a RUB 8.60 coupon on its maturity date
 - **THEN** the result includes RUB 250 of redemption, zero amortization, and RUB 258.60 combined without an extra payment of the original principal
 
+#### Scenario: Delayed settlement
+- **WHEN** an issue matures February 1 and its supplied redemption is paid on February 3
+- **THEN** the redemption appears only on February 3 and the supplied event prevents a missing-redemption warning on February 1
+
 ### Requirement: Completeness of schedules and amounts
-The library MUST distinguish unknown amounts, known zeros, and an absence of scheduled payments. For an unknown amount or uncovered interval, it SHALL retain known totals, identify the reason and the affected issue and date or interval, and mark affected months and the overall flow incomplete. Gaps outside the period have no effect.
+The library MUST distinguish unknown amounts, known zeros and confirmed absence of payments. It SHALL retain known totals and flag each affected series and interval for unknown amounts or unconfirmed dates. Check payment coverage from the request start through the earlier of the request end and the last of maturity and any supplied payment dates. Gaps outside this span MUST have no effect. Accrual coverage MUST NOT affect payment completeness.
 
 #### Scenario: Unknown coupon beside a known coupon
 - **WHEN** one issue pays a known RUB 500 in March and a second has a March coupon date with an unknown amount
 - **THEN** the known total is RUB 500 and the second coupon retains its date and unknown amount
 
 #### Scenario: Confirmed zero
-- **WHEN** the schedule covers the entire period and its sole coupon explicitly pays zero kopecks
+- **WHEN** the schedule covers the entire period, maturity is later and the sole coupon explicitly pays zero kopecks
 - **THEN** the zero-valued event is present, data is complete, and there is no unknown-amount warning
 
 #### Scenario: Schedule ends before the period does
 - **WHEN** January through March is requested, maturity is a year away, and schedule dates are confirmed only through February
 - **THEN** March is incomplete with an issue and reason, while January and February remain complete if all amounts are known
 
+#### Scenario: Unconfirmed dates with known payments
+- **WHEN** an issue has no payment coverage and a scheduled RUB 100 coupon in the requested period before maturity
+- **THEN** the RUB 100 remains in the total and all payment series are marked incomplete over the uncovered span
+
 ### Requirement: Payment warning identity
-Unknown-amount warnings SHALL identify the affected payment type. Missing-redemption warnings SHALL identify redemption. Schedule and history gap warnings SHALL leave the payment type unset. Ordered warnings MUST be independent of the order of input events and positions.
+Unknown-amount warnings SHALL identify the affected payment type and date. Missing final redemption when maturity falls in the request MUST flag redemption on maturity. Schedule gaps and missing issues SHALL leave type unset. Typed warnings MUST affect only their type and combined payments. Ordered warnings MUST be independent of event and position order.
 
 #### Scenario: Two unknown amounts on the same maturity date
 - **WHEN** an issue with full schedule coverage has an unknown coupon and an unknown redemption on March 1, 2027, its maturity date
@@ -86,23 +82,15 @@ Unknown-amount warnings SHALL identify the affected payment type. Missing-redemp
 - **THEN** only the coupon has an unknown-amount warning and the redemption still contributes 25,000 kopecks
 
 #### Scenario: Coverage gaps and missing redemption
-- **WHEN** the forecast reaches maturity with a missing redemption event and coverage is unconfirmed for both schedule and history
-- **THEN** the missing-redemption warning identifies redemption and both coverage gap warnings leave the payment type unset
+- **WHEN** the request reaches maturity with a missing redemption event and unconfirmed payment coverage
+- **THEN** the missing-redemption warning identifies redemption and the schedule gap leaves payment type unset
 
-### Requirement: Totals and monthly comparison
-The library SHALL report totals by type, combined totals, separate actual and expected cash flows, and mean, minimum, and maximum monthly coupon amounts. Statistics SHALL include the known amounts for every month, including partial and empty ones. Ties use the earliest month. Incomplete data SHALL be flagged in the statistics.
-
-#### Scenario: Mean and minimum exclude redemption
-- **WHEN** three months have coupon payments of 100, 0, and 0 kopecks and the second has a redemption of 100,000 kopecks
-- **THEN** the mean rounds to 33 kopecks, the minimum is the second month, and the maximum is the first
-- **AND** coupons total 100 kopecks and combined cash flow totals 100,100 kopecks
-
-#### Scenario: Empty portfolio
-- **WHEN** there are no positions and the entire period falls within the forecast
-- **THEN** every month has zero totals, the result is complete, and the minimum and maximum both select the first month
+#### Scenario: Missing principal beside confirmed coupons
+- **WHEN** payment coverage is confirmed through maturity, coupons are known and the final redemption is missing
+- **THEN** the coupon series is complete while redemption and combined payments are incomplete
 
 ### Requirement: Input validation and monetary precision
-Amounts SHALL be whole kopecks. The library MUST reject invalid dates, reversed periods, nonpositive quantities, missing or repeated position IDs, unsupported currencies, negative amounts, duplicate events, and inconsistent principal repayments. Overflow SHALL return an explicit error and a zero flow.
+Amounts SHALL be whole kopecks. The library MUST reject invalid dates, reversed periods, nonpositive quantities, missing IDs, duplicate catalog IDs, unsupported currencies, negative amounts, duplicate events and inconsistent principal repayments. A valid holding absent from the catalog SHALL instead produce a warning. Overflow SHALL return an explicit error and a zero result.
 
 #### Scenario: Error source
 - **WHEN** two events for an issue share a date and type, or a return on the maturity date is entered as both amortization and redemption
