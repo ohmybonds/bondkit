@@ -2,43 +2,71 @@ package cashflow_test
 
 import (
 	"fmt"
-	"time"
 
-	"github.com/ohmybonds/bondkit/bond"
+	kit "github.com/ohmybonds/bondkit"
 	"github.com/ohmybonds/bondkit/cashflow"
+	"github.com/ohmybonds/bondkit/income"
 )
 
+func ExampleCalculate_quickStart() {
+	day := kit.MustDate("2028-01-31")
+	p := kit.Period{From: day, To: day}
+	payday := kit.MustDate("2028-02-01")
+	portfolio, err := kit.NewPortfolio(map[string]int64{"DEMO": 1})
+	if err != nil {
+		panic(err)
+	}
+	catalog, err := kit.NewCatalog([]kit.Bond{{
+		ID: "DEMO", Currency: "RUB", Maturity: payday, PaymentCoverage: &p,
+		Coupons: []kit.Coupon{{
+			AccrualStart: kit.MustDate("2028-01-01"), AccrualEnd: payday,
+			PaymentDate: payday, Amount: kit.Amount(3100),
+		}},
+	}})
+	if err != nil {
+		panic(err)
+	}
+	params := kit.Params{Period: p}
+	paid, err := cashflow.Calculate(portfolio, catalog, params)
+	if err != nil {
+		panic(err)
+	}
+	earned, err := income.Calculate(portfolio, catalog, params)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("Coupon payments: %d kopecks\n", paid.Totals.Coupons)
+	fmt.Printf("Accrued coupon income: %d kopecks\n", earned.Total)
+	// Output:
+	// Coupon payments: 0 kopecks
+	// Accrued coupon income: 100 kopecks
+}
+
 func ExampleCalculate() {
-	start, _ := bond.NewDate(2028, time.March, 10)
-	end, _ := bond.NewDate(2028, time.April, 5)
-	maturity, _ := bond.NewDate(2028, time.December, 15)
-	period := bond.Period{From: start, To: end}
-	known := bond.Money(25000)
-	flow, err := cashflow.Calculate(cashflow.Request{
-		AsOf: start, Period: period,
-		Positions: []bond.Position{
-			{
-				Bond: bond.Bond{
-					ID: "DEMO-A", Currency: "RUB", Maturity: maturity, Coverage: &period,
-					Events: []bond.Event{{Date: start, Type: bond.Coupon, AmountPerBond: &known}},
-				},
-				Quantity: 2,
-			},
-			{
-				Bond: bond.Bond{
-					ID: "DEMO-B", Currency: "RUB", Maturity: maturity, Coverage: &period,
-					Events: []bond.Event{{Date: start, Type: bond.Coupon}},
-				},
-				Quantity: 1,
-			},
-		},
+	start := kit.MustDate("2028-03-10")
+	end := kit.MustDate("2028-04-05")
+	maturity := kit.MustDate("2028-12-15")
+	p := kit.Period{From: start, To: end}
+	holdings, err := kit.NewPortfolio(map[string]int64{"DEMO-A": 2, "DEMO-B": 1})
+	if err != nil {
+		panic(err)
+	}
+	catalog, err := kit.NewCatalog([]kit.Bond{
+		{ID: "DEMO-A", Currency: "RUB", Maturity: maturity, PaymentCoverage: &p,
+			Coupons: []kit.Coupon{{PaymentDate: start, Amount: kit.Amount(25000)}}},
+		{ID: "DEMO-B", Currency: "RUB", Maturity: maturity, PaymentCoverage: &p,
+			Coupons: []kit.Coupon{{PaymentDate: start}}},
 	})
 	if err != nil {
 		panic(err)
 	}
-	for _, month := range flow.Months {
+	flow, err := cashflow.Calculate(holdings, catalog, kit.Params{Period: p})
+	if err != nil {
+		panic(err)
+	}
+	for _, interval := range flow.Coupons().Intervals {
 		fmt.Printf("%s — %s: %d known kopecks, complete=%t\n",
-			month.Period.From, month.Period.To, month.Expected.Coupons, month.Complete)
+			interval.Period.From, interval.Period.To, interval.Amount, interval.Complete)
 	}
 	for _, warning := range flow.Warnings {
 		fmt.Printf("%s %s %s\n", warning.Code, warning.BondID, warning.Period.From)

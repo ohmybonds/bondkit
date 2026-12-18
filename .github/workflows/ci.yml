@@ -26,7 +26,7 @@ jobs:
           cache: false
       - name: Check formatting
         run: |
-          unformatted="$(gofmt -l bond cashflow)"
+          unformatted="$(gofmt -l .)"
           if [ -n "$unformatted" ]; then
             printf '%s\n' "$unformatted"
             exit 1

@@ -1,16 +1,15 @@
-// Package bond defines RUB bond positions, scheduled payments, and civil dates.
-package bond
+// Package bondkit defines shared types for RUB bond portfolio calculations.
+package bondkit
 
 import (
-	"errors"
 	"math"
 )
 
 // Money is an amount in whole kopecks (one hundredth of a ruble).
 type Money int64
 
-// ErrOverflow indicates that a monetary result is outside the int64 range.
-var ErrOverflow = errors.New("monetary overflow")
+// Amount returns an independent pointer to a known amount, including zero.
+func Amount(kopecks Money) *Money { return &kopecks }
 
 // Add returns the sum or ErrOverflow.
 func (m Money) Add(other Money) (Money, error) {
@@ -37,7 +36,7 @@ func (m Money) Mul(n int64) (Money, error) {
 // Halfway values round toward positive infinity.
 func (m Money) Average(n int64) (Money, error) {
 	if n <= 0 {
-		return 0, errors.New("divisor must be positive")
+		return 0, &ValidationError{Field: "Divisor", Problem: "must be positive"}
 	}
 	q, r := m/Money(n), m%Money(n)
 	if r > 0 && r >= Money(n)-r {

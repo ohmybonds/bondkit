@@ -1,107 +1,60 @@
-// Package cashflow calculates a portfolio cash-flow calendar from supplied RUB bond payments.
+// Package cashflow calculates scheduled RUB payments under fixed holdings.
 package cashflow
 
-import "github.com/ohmybonds/bondkit/bond"
+import (
+	"slices"
 
-// Request describes portfolio holdings, calculation dates, and available history.
-type Request struct {
-	// AsOf is the start of the valuation date. Earlier dates use actual receipts.
-	// AsOf and later dates use scheduled payments.
-	AsOf      bond.Date
-	Period    bond.Period
-	Positions []bond.Position
-	History   *History
-}
-
-// History holds actual receipts, including those from closed positions.
-type History struct {
-	Receipts []Receipt
-	Coverage *bond.Period // Period for which receipts are confirmed complete. Nil means unconfirmed.
-}
-
-// Receipt is an actual cash credit for a bond issue.
-type Receipt struct {
-	BondID string
-	Date   bond.Date
-	Type   bond.PaymentType
-	Amount bond.Money // Total credited amount in kopecks.
-}
-
-// Source identifies a payment as actual or forecast.
-type Source string
-
-const (
-	SourceReceived Source = "received" // Actual receipt.
-	SourceExpected Source = "expected" // Forecast from the schedule.
+	kit "github.com/ohmybonds/bondkit"
 )
 
-// Payment is an actual or forecast cash-flow line item.
+// Payment is a scheduled line item. Amount is the total in kopecks for the
+// held quantity, or nil when the per-bond amount is unknown.
 type Payment struct {
-	Source   Source
 	BondID   string
-	Date     bond.Date
-	Type     bond.PaymentType
-	Quantity int64       // Number of whole bonds for a forecast. Zero for an actual receipt.
-	Amount   *bond.Money // Total for the position in kopecks. Nil indicates an unknown amount.
+	Date     kit.Date
+	Type     kit.PaymentType
+	Quantity int64
+	Amount   *kit.Money
 }
 
-// Totals holds known cash amounts in kopecks.
+// Totals holds known payments in kopecks by type and in total.
 type Totals struct {
-	Coupons      bond.Money
-	Amortization bond.Money
-	Redemptions  bond.Money
-	Total        bond.Money
+	Coupons, Amortization, Redemptions, Total kit.Money
 }
-
-// WarningCode identifies a reason for incomplete data.
-type WarningCode string
 
 const (
-	UnknownAmount     WarningCode = "unknown_amount"     // Known payment date with an unknown amount.
-	ScheduleGap       WarningCode = "schedule_gap"       // Unconfirmed schedule coverage.
-	HistoryGap        WarningCode = "history_gap"        // Unconfirmed receipt history coverage.
-	MissingRedemption WarningCode = "missing_redemption" // Final redemption event is missing.
+	coupons = iota
+	amortizations
+	redemptions
+	allPayments
 )
 
-// Warning describes incomplete data over an inclusive period.
-type Warning struct {
-	Code   WarningCode
-	BondID string // Empty for a warning that applies to all history.
-	Period bond.Period
-	// PaymentType identifies the payment for UnknownAmount and is bond.Redemption
-	// for MissingRedemption. It is the empty string for ScheduleGap and HistoryGap.
-	PaymentType bond.PaymentType
+// Result contains known totals, details and completeness for a scheduled period.
+type Result struct {
+	Period      kit.Period
+	Granularity kit.Granularity
+	Totals      Totals
+	Payments    []Payment
+	Complete    bool
+	Warnings    []kit.Warning
+
+	series [4]kit.Series
 }
 
-// Month contains payments and totals for the portion of a calendar month in the request.
-type Month struct {
-	Period                       bond.Period
-	PartialPeriod                bool
-	Complete                     bool
-	Received, Expected, Combined Totals
-	Payments                     []Payment
+func (r Result) copySeries(index int) kit.Series {
+	series := r.series[index]
+	series.Intervals = slices.Clone(series.Intervals)
+	return series
 }
 
-// CouponMonth identifies a month with the minimum or maximum known coupon total.
-type CouponMonth struct {
-	Period        bond.Period
-	PartialPeriod bool
-	Amount        bond.Money
-}
+// Coupons returns the coupon payment series.
+func (r Result) Coupons() kit.Series { return r.copySeries(coupons) }
 
-// CouponStats summarizes known coupon payments across all months, including partial and empty ones.
-type CouponStats struct {
-	Complete bool
-	Average  bond.Money
-	Min, Max CouponMonth
-}
+// Amortizations returns the interim principal payment series.
+func (r Result) Amortizations() kit.Series { return r.copySeries(amortizations) }
 
-// Flow contains the calendar, totals, and warnings for the entire requested period.
-type Flow struct {
-	Period                       bond.Period
-	Complete                     bool
-	Months                       []Month
-	Received, Expected, Combined Totals
-	CouponStats                  CouponStats
-	Warnings                     []Warning
-}
+// Redemptions returns the final principal payment series.
+func (r Result) Redemptions() kit.Series { return r.copySeries(redemptions) }
+
+// TotalPayments returns the combined payment series.
+func (r Result) TotalPayments() kit.Series { return r.copySeries(allPayments) }

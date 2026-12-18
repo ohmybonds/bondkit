@@ -1,6 +1,7 @@
-package bond
+package bondkit
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -60,4 +61,32 @@ func ExampleCalendarMonths() {
 	period, _ := CalendarMonths(asOf, 12)
 	fmt.Println(period.From, period.To)
 	// Output: 2027-01-01 2027-12-31
+}
+
+func TestParseDate(t *testing.T) {
+	for _, raw := range []string{"2028-2-29", " 2028-02-29", "2028-02-29T00:00:00Z", "2027-02-29", "0000-01-01", "10000-01-01", "2028-+2-29"} {
+		if got, err := ParseDate(raw); got.Valid() || !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("ParseDate(%q) = %v, %v", raw, got, err)
+		}
+	}
+	for _, raw := range []string{"0001-01-01", "2028-02-29", "9999-12-31"} {
+		if got := MustDate(raw); got.String() != raw {
+			t.Errorf("MustDate(%q) = %v", raw, got)
+		}
+	}
+	last := MustDate("9999-12-31")
+	if got, err := CalendarMonths(last, 1); err != nil || got.To != last || last.AddDays(1).Valid() {
+		t.Fatalf("final month: %v, %v", got, err)
+	}
+	if _, err := CalendarMonths(last, 2); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("calendar overflow: %v", err)
+	}
+}
+
+func TestAmountReturnsIndependentPointers(t *testing.T) {
+	a, b := Amount(0), Amount(0)
+	*a = 10
+	if *b != 0 {
+		t.Fatal("Amount reused the same storage")
+	}
 }

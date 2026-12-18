@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.0
+
+- **Breaking:** Replace the `bond` package with shared types in the module root, including immutable `Portfolio` and `Catalog` snapshots. Split scheduled events into coupons and repayments, and rename coverage to `PaymentCoverage`.
+- **Breaking:** Use `cashflow.Calculate(portfolio, catalog, params)` for scheduled payments. Apply the cutoff and merge earlier credits in the calling application. Use `bondkit.ErrInvalidInput` and `bondkit.ErrOverflow` for calculation errors.
+- Add gross coupon accrual, shared calendar series, and statistics over a selected series. Track completeness separately for scheduled payments and accrual.
+
 ## v0.1.0
 
 - Add `bond` types for RUB bond issues, positions, scheduled payments, inclusive civil-date periods, and checked kopeck arithmetic.

@@ -4,117 +4,106 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-	"time"
 
-	"github.com/ohmybonds/bondkit/bond"
+	kit "github.com/ohmybonds/bondkit"
 	"github.com/ohmybonds/bondkit/cashflow"
 )
 
-func TestScheduleCompleteness(t *testing.T) {
-	jan := date(2028, time.January, 1)
-	feb := date(2028, time.February, 29)
-	mar := date(2028, time.March, 10)
-	apr := date(2028, time.April, 30)
-	full := period(jan, apr)
-	short := period(jan, feb)
-	got := calculate(t, cashflow.Request{AsOf: jan, Period: full, Positions: []bond.Position{
-		position("B-GAP", 1, mar, &short,
-			bond.Event{Date: mar, Type: bond.Coupon}),
-		position("A-KNOWN", 1, apr.AddDays(2), &full,
-			bond.Event{Date: jan, Type: bond.Coupon, AmountPerBond: amount(0)},
-			bond.Event{Date: mar, Type: bond.Coupon, AmountPerBond: amount(50000)},
-			bond.Event{Date: apr.AddDays(1), Type: bond.Coupon}),
-	}})
-	want := []cashflow.Warning{
-		{Code: cashflow.ScheduleGap, PaymentType: "", BondID: "B-GAP", Period: period(feb.AddDays(1), mar)},
-		{Code: cashflow.MissingRedemption, PaymentType: bond.Redemption, BondID: "B-GAP", Period: period(mar, mar)},
-		{Code: cashflow.UnknownAmount, PaymentType: bond.Coupon, BondID: "B-GAP", Period: period(mar, mar)},
+func TestMissingPrincipalDoesNotAffectCoupons(t *testing.T) {
+	p := period("2027-01-01", "2027-03-31")
+	maturity := kit.MustDate("2027-02-01")
+	issue := kit.Bond{ID: "A", Currency: "RUB", PaymentCoverage: &p, Maturity: maturity,
+		Coupons: []kit.Coupon{{PaymentDate: maturity, Amount: kit.Amount(10000)}}}
+	h, c := inputs(t, map[string]int64{"A": 1}, issue)
+	r := calculate(t, h, c, kit.Params{Period: p})
+	want := []kit.Warning{{Code: kit.MissingRedemption, BondID: "A", PaymentType: kit.PaymentRedemption, Period: period("2027-02-01", "2027-02-01")}}
+	if !reflect.DeepEqual(r.Warnings, want) || r.Complete || !r.Coupons().Complete || !r.Amortizations().Complete ||
+		r.Redemptions().Complete || r.TotalPayments().Complete || r.Totals.Coupons != 10000 {
+		t.Fatalf("unexpected completeness: %+v", r)
 	}
-	if got.Complete || !reflect.DeepEqual(got.Warnings, want) {
-		t.Fatalf("expected warnings %+v, got %+v", want, got.Warnings)
-	}
-	for i, m := range got.Months {
-		if m.Complete != (i != 2) {
-			t.Errorf("unexpected month completeness %+v", m)
+	for i, interval := range r.Redemptions().Intervals {
+		if interval.Complete == (i == 1) {
+			t.Errorf("unexpected redemption completeness: %+v", interval)
 		}
 	}
-	january := got.Months[0]
-	if len(january.Payments) != 1 || january.Payments[0].Amount == nil || *january.Payments[0].Amount != 0 {
-		t.Fatalf("explicit zero was lost: %+v", january)
-	}
-	march := got.Months[2]
-	if march.Expected.Coupons != 50000 || len(march.Payments) != 2 ||
-		march.Payments[1].Date != mar || march.Payments[1].Amount != nil {
-		t.Fatalf("known amount or unknown line item was lost: %+v", march)
+	issue.Repayments = []kit.Repayment{{PaymentDate: kit.MustDate("2027-04-03"), Type: kit.PaymentRedemption, Amount: kit.Amount(10)}}
+	h, c = inputs(t, h.Holdings(), issue)
+	r = calculate(t, h, c, kit.Params{Period: p})
+	if !r.Complete || len(r.Warnings) != 0 || r.Totals.Redemptions != 0 {
+		t.Fatalf("unexpected warning or payment for delayed redemption: %+v", r)
 	}
 }
 
-func TestHistoryCompleteness(t *testing.T) {
-	jan := date(2028, time.January, 1)
-	asOf := date(2028, time.February, 15)
-	to := date(2028, time.March, 31)
-	covered := period(jan.AddDays(5), asOf.AddDays(-3))
-	req := cashflow.Request{AsOf: asOf, Period: period(jan, to), History: &cashflow.History{Coverage: &covered}}
-	got := calculate(t, req)
-	want := []cashflow.Warning{
-		{Code: cashflow.HistoryGap, PaymentType: "", Period: period(jan, jan.AddDays(4))},
-		{Code: cashflow.HistoryGap, PaymentType: "", Period: period(asOf.AddDays(-2), asOf.AddDays(-1))},
-	}
-	if got.Complete || !reflect.DeepEqual(got.Warnings, want) ||
-		got.Months[0].Complete || got.Months[1].Complete || !got.Months[2].Complete {
-		t.Fatalf("unexpected partial receipt coverage: %+v", got)
-	}
-	req.History = nil
-	got = calculate(t, req)
-	want = []cashflow.Warning{{Code: cashflow.HistoryGap, PaymentType: "", Period: period(jan, asOf.AddDays(-1))}}
-	if got.Complete || !reflect.DeepEqual(got.Warnings, want) || !got.Months[2].Complete {
-		t.Fatalf("unexpected missing history warning: %+v", got)
-	}
-	covered = period(jan, asOf.AddDays(-1))
-	req.History = &cashflow.History{Coverage: &covered}
-	got = calculate(t, req)
-	if !got.Complete || len(got.Warnings) != 0 || got.Months[0].Received.Total != 0 {
-		t.Fatalf("confirmed zero in history was lost: %+v", got)
-	}
-}
-
-func TestWarningsIdentifyPaymentsAtMaturity(t *testing.T) {
-	maturity := date(2027, time.March, 1)
-	coverage := period(maturity, maturity)
-	coupon := bond.Event{Date: maturity, Type: bond.Coupon}
+func TestPaymentCoverageKeepsKnownTotals(t *testing.T) {
+	p := period("2027-01-01", "2027-04-30")
+	certified := period("2027-02-01", "2027-02-28")
+	maturity := kit.MustDate("2027-03-01")
+	settlement := kit.MustDate("2027-03-03")
+	b := kit.Bond{ID: "A", Currency: "RUB", Maturity: maturity, PaymentCoverage: &certified,
+		Coupons:    []kit.Coupon{{PaymentDate: p.From, Amount: kit.Amount(10000)}},
+		Repayments: []kit.Repayment{{PaymentDate: settlement, Type: kit.PaymentRedemption, Amount: kit.Amount(10)}}}
 	for _, tc := range []struct {
-		name       string
-		redemption *bond.Money
-		wantTypes  []bond.PaymentType
-		wantTotal  bond.Money
+		coverage *kit.Period
+		want     []kit.Warning
 	}{
-		{"two unknown amounts", nil, []bond.PaymentType{bond.Coupon, bond.Redemption}, 0},
-		{"known redemption", amount(25000), []bond.PaymentType{bond.Coupon}, 25000},
+		{nil, []kit.Warning{{Code: kit.ScheduleGap, BondID: "A", Period: period("2027-01-01", "2027-03-03")}}},
+		{&certified, []kit.Warning{
+			{Code: kit.ScheduleGap, BondID: "A", Period: period("2027-01-01", "2027-01-31")},
+			{Code: kit.ScheduleGap, BondID: "A", Period: period("2027-03-01", "2027-03-03")},
+		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pos := position("X", 1, maturity, &coverage,
-				bond.Event{Date: maturity, Type: bond.Redemption, AmountPerBond: tc.redemption}, coupon)
-			req := cashflow.Request{AsOf: maturity, Period: coverage, Positions: []bond.Position{pos}}
-			got := calculate(t, req)
-			var want []cashflow.Warning
-			for _, kind := range tc.wantTypes {
-				want = append(want, cashflow.Warning{
-					Code: cashflow.UnknownAmount, BondID: "X", Period: coverage, PaymentType: kind,
-				})
-			}
-			if !reflect.DeepEqual(got.Warnings, want) || got.Complete || got.Months[0].Complete {
-				t.Fatalf("warnings %+v, complete=%t, want warnings %+v and incomplete data", got.Warnings, got.Complete, want)
-			}
-			totals := cashflow.Totals{Redemptions: tc.wantTotal, Total: tc.wantTotal}
-			if got.Expected != totals || got.Combined != totals || got.Received != (cashflow.Totals{}) ||
-				got.Months[0].Expected != totals || got.Months[0].Combined != totals {
-				t.Fatalf("unexpected totals: flow %+v, month %+v, want %+v", got.Combined, got.Months[0].Combined, totals)
-			}
-			slices.Reverse(pos.Bond.Events)
-			reordered := calculate(t, req)
-			if !reflect.DeepEqual(reordered, got) {
-				t.Fatalf("reversing events changed the result: %+v, originally %+v", reordered, got)
-			}
-		})
+		b.PaymentCoverage = tc.coverage
+		h, c := inputs(t, map[string]int64{"A": 1}, b)
+		got := calculate(t, h, c, kit.Params{Period: p})
+		total := calculate(t, h, c, kit.Params{Period: p, Granularity: kit.TotalOnly})
+		if got.Complete || got.Coupons().Complete || got.Amortizations().Complete || got.Redemptions().Complete ||
+			!got.Coupons().Intervals[3].Complete || got.Totals != (cashflow.Totals{Coupons: 10000, Redemptions: 10, Total: 10010}) ||
+			!reflect.DeepEqual(got.Warnings, tc.want) || !reflect.DeepEqual(total.Warnings, got.Warnings) ||
+			total.Complete != got.Complete || total.Totals != got.Totals || len(total.Payments) != 0 {
+			t.Fatalf("unexpected scope or totals: %+v, totals-only %+v", got, total)
+		}
+	}
+}
+
+func TestUnknownAndZeroPayments(t *testing.T) {
+	p := period("2027-03-01", "2027-03-02")
+	b := kit.Bond{ID: "A", Currency: "RUB", Maturity: p.To, PaymentCoverage: &p,
+		Coupons:    []kit.Coupon{{PaymentDate: p.To}, {PaymentDate: p.From, Amount: kit.Amount(0)}},
+		Repayments: []kit.Repayment{{PaymentDate: p.To, Type: kit.PaymentRedemption}}}
+	h, c := inputs(t, map[string]int64{"A": 1}, b)
+	params := kit.Params{Period: p, Granularity: kit.Daily}
+	got := calculate(t, h, c, params)
+	warnings := []kit.Warning{
+		{Code: kit.UnknownAmount, BondID: "A", Period: kit.Period{From: p.To, To: p.To}, PaymentType: kit.PaymentCoupon},
+		{Code: kit.UnknownAmount, BondID: "A", Period: kit.Period{From: p.To, To: p.To}, PaymentType: kit.PaymentRedemption},
+	}
+	if !reflect.DeepEqual(got.Warnings, warnings) || len(got.Payments) != 3 ||
+		got.Payments[0].Amount == nil || *got.Payments[0].Amount != 0 || got.Payments[1].Amount != nil ||
+		!got.Coupons().Intervals[0].Complete || got.Coupons().Intervals[1].Complete || !got.Amortizations().Complete {
+		t.Fatalf("unexpected unknown or zero: %+v", got)
+	}
+	slices.Reverse(b.Coupons)
+	_, c = inputs(t, h.Holdings(), b)
+	if again := calculate(t, h, c, params); !reflect.DeepEqual(again, got) {
+		t.Fatalf("reversing input changed the result: %+v", again)
+	}
+}
+
+func TestUnknownCouponPreservesKnownRedemption(t *testing.T) {
+	p := period("2027-03-01", "2027-03-01")
+	holdings, catalog := inputs(t, map[string]int64{"A": 1}, kit.Bond{
+		ID: "A", Currency: "RUB", Maturity: p.To, PaymentCoverage: &p,
+		Coupons:    []kit.Coupon{{PaymentDate: p.To}},
+		Repayments: []kit.Repayment{{PaymentDate: p.To, Type: kit.PaymentRedemption, Amount: kit.Amount(25000)}},
+	})
+	got := calculate(t, holdings, catalog, kit.Params{Period: p})
+	want := []kit.Warning{{Code: kit.UnknownAmount, BondID: "A", Period: p, PaymentType: kit.PaymentCoupon}}
+	redemptions := got.Redemptions()
+	if got.Totals != (cashflow.Totals{Redemptions: 25000, Total: 25000}) ||
+		!redemptions.Complete || len(redemptions.Intervals) != 1 ||
+		!redemptions.Intervals[0].Complete || redemptions.Intervals[0].Amount != 25000 ||
+		got.Coupons().Complete || got.TotalPayments().Complete || got.Complete ||
+		!reflect.DeepEqual(got.Warnings, want) {
+		t.Fatalf("unexpected totals or warning scope: %+v", got)
 	}
 }

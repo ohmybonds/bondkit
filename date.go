@@ -1,9 +1,9 @@
-package bond
+package bondkit
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
+	"strconv"
 	"time"
 )
 
@@ -20,12 +20,37 @@ type Date struct {
 // NewDate validates the year, month, and day and returns a Date.
 func NewDate(year int, month time.Month, day int) (Date, error) {
 	if year < 1 || year > maxYear || month < time.January || month > time.December || day < 1 || day > 31 {
-		return Date{}, errors.New("invalid civil date")
+		return Date{}, &ValidationError{Field: "Date", Problem: "invalid civil date"}
 	}
 	if time.Date(year, month, day, 0, 0, 0, 0, time.UTC).Day() != day {
-		return Date{}, errors.New("invalid civil date")
+		return Date{}, &ValidationError{Field: "Date", Problem: "invalid civil date"}
 	}
 	return Date{year, month, day}, nil
+}
+
+// ParseDate parses a Gregorian civil date in strict YYYY-MM-DD format.
+func ParseDate(s string) (Date, error) {
+	if len(s) != 10 || s[4] != '-' || s[7] != '-' {
+		return Date{}, &ValidationError{Field: "Date", Problem: "expected YYYY-MM-DD"}
+	}
+	for i := range len(s) {
+		if i != 4 && i != 7 && (s[i] < '0' || s[i] > '9') {
+			return Date{}, &ValidationError{Field: "Date", Problem: "expected YYYY-MM-DD"}
+		}
+	}
+	year, _ := strconv.Atoi(s[:4])
+	month, _ := strconv.Atoi(s[5:7])
+	day, _ := strconv.Atoi(s[8:])
+	return NewDate(year, time.Month(month), day)
+}
+
+// MustDate parses a constant date and panics if it is invalid. Use ParseDate for external input.
+func MustDate(s string) Date {
+	d, err := ParseDate(s)
+	if err != nil {
+		panic(err)
+	}
+	return d
 }
 
 // Valid reports whether d is a valid civil date.
@@ -79,13 +104,13 @@ func (p Period) Contains(d Date) bool {
 	return p.Valid() && d.Valid() && p.From.Compare(d) <= 0 && p.To.Compare(d) >= 0
 }
 
-// CalendarMonths returns n full months starting on the first day of the asOf month.
-func CalendarMonths(asOf Date, n int) (Period, error) {
-	if !asOf.Valid() || n <= 0 || n > (maxYear-asOf.year)*12+13-int(asOf.month) {
-		return Period{}, errors.New("invalid calendar month range")
+// CalendarMonths returns n full months starting on the first day of the anchor month.
+func CalendarMonths(anchor Date, n int) (Period, error) {
+	if !anchor.Valid() || n <= 0 || n > (maxYear-anchor.year)*12+13-int(anchor.month) {
+		return Period{}, &ValidationError{Field: "Period", Problem: "invalid calendar month range"}
 	}
-	year, month, day := time.Date(asOf.year, asOf.month+time.Month(n), 0, 0, 0, 0, 0, time.UTC).Date()
-	return Period{Date{asOf.year, asOf.month, 1}, Date{year, month, day}}, nil
+	year, month, day := time.Date(anchor.year, anchor.month+time.Month(n), 0, 0, 0, 0, 0, time.UTC).Date()
+	return Period{Date{anchor.year, anchor.month, 1}, Date{year, month, day}}, nil
 }
 
 // CalendarYear returns January 1 through December 31 of the given year.
